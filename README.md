@@ -346,12 +346,15 @@ proxy；換成 caddy 或別的 proxy，同一個參數照用。
 ```bash
 python remind.py --due                       # 今天到期幾張，不必開 server
 python remind.py --install --at 09:00        # 每天 9 點檢查，有到期才跳工作列氣泡（Windows）
-python remind.py --status                    # 排程在不在、幾點
-python remind.py --uninstall                 # 拿掉排程
+python remind.py --on                        # 打開通知，沿用上次的時間（沒設過就是 09:00）
+python remind.py --off                       # 關掉通知，時間留著
+python remind.py --status                    # 通知開著還是關著、幾點
+python remind.py --uninstall                 # 連排程一起拿掉
 python remind.py --ics --at 21:30 --url https://<機器>.<tailnet>.ts.net/_pa/shelf
 ```
 
-- **電腦**：`--install` 在書房旁邊寫一支 `複習提醒.ps1`，並在工作排程器登記每天跑它。有到期
+- **電腦**：**預設關著**，開關在書房頁左下角的「工具 → 複習通知」，按一下切換。一台電腦
+  同時只有一個書房會跳通知，在哪一個書房打開就換成哪一個。打開時（或用 `--install` 指定時間）在書房旁邊寫一支 `複習提醒.ps1`，並在工作排程器登記每天跑它。有到期
   就跳一個氣泡（「今天要複習 3 張：selecting 2 張、replace 1 張」），工作列留一個圖示三十分鐘；
   點任何一個就開書房，server 沒在跑會順便起一個。那個時間電腦沒開，登入後補跑一次。
 - **分頁**：書房頁與複習頁的標題變成 `(3) 書房 …`，分頁圖示換成帶數字的小方塊；沒有到期就跟原本一樣。

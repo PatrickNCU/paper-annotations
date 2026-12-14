@@ -14,6 +14,12 @@ Three outlets, each the most it can honestly do (docs/adr/0007):
   signatures and payload encryption, neither of which the standard library
   has, and this tool installs nothing.
 
+The desktop one is off until the reader turns it on, and the switch is on the
+shelf page (工具 → 複習通知). There is no setting file behind it: the scheduled
+task IS the setting, so what the page says and what Windows will do cannot
+drift apart. Off disables the task rather than deleting it, which keeps the
+hour he chose for the next time.
+
 Windows only for the desktop part. The scheduled task belongs to the reader's
 account and runs only while he is logged in, because a balloon nobody is
 there to see is not a reminder.
@@ -40,6 +46,8 @@ CALENDAR = "複習提醒.ics"
 # How long the tray icon stays after the balloon: long enough to still be
 # there when he comes back to the desk, short enough not to become furniture.
 LINGER_MINUTES = 30
+DEFAULT_AT = "09:00"
+DEFAULT_PORT = 8975
 
 
 def summary(registry: Path, today: str | None = None) -> dict:
@@ -99,7 +107,7 @@ def notifier_script(home: Path, port: int) -> str:
 
     return f"""# 複習提醒：由 paper-annotations 產生（python remind.py --install）。
 # 工作排程器每天跑這一支；今天沒有到期的卡就什麼都不做。
-# 要停掉：python remind.py --uninstall
+# 要停掉：書房頁左下角「工具 → 複習通知」，或 python remind.py --off
 
 $ErrorActionPreference = 'Stop'
 $home_ = {q(home)}
@@ -189,12 +197,13 @@ def install(home: Path, at: str, port: int) -> Path:
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
         raise SystemExit(f"--at 要是 HH:MM，例如 09:00：{at}")
     script = write_notifier(home, port)
+    quoted = str(script).replace("'", "''")  # it sits inside a PS literal
     # StartWhenAvailable: the computer was off at the hour, so it runs at the
     # next chance instead of skipping the day. Interactive logon only, so the
     # balloon lands on a desktop someone is looking at.
     command = (
         "$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "
-        f"('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{script}\"'); "
+        f"('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{quoted}\"'); "
         f"$t = New-ScheduledTaskTrigger -Daily -At '{at}'; "
         "$s = New-ScheduledTaskSettingsSet -StartWhenAvailable "
         "-ExecutionTimeLimit (New-TimeSpan -Minutes 40) -MultipleInstances IgnoreNew; "
@@ -218,15 +227,81 @@ def uninstall() -> bool:
     return "removed" in done.stdout
 
 
-def installed() -> str:
-    """When the task fires, or "" if it is not registered."""
+def state(home: Path) -> dict:
+    """Whether the balloon will come for the shelf in ``home``.
+
+    ``on`` is about this shelf only. There is one task per account, so another
+    shelf may be the one holding it; ``other`` says so, because 關 alone would
+    read as "no balloon will appear" when one still will. Raises RuntimeError
+    when the scheduler could not be asked -- not knowing is not the same as off.
+    """
     if os.name != "nt":
-        return ""
+        return {"supported": False, "on": False, "at": "", "other": False}
+    # Slashes and case are evened out: which way they lean depends on which
+    # Python registered the task.
+    mine = str(home / NOTIFIER).replace("\\", "/").lower().replace("'", "''")
+    # The comparison happens in there, not here: a path with Chinese in it does
+    # not survive PowerShell 5.1's output codepage.
     done = _powershell(
         f"$t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue; "
-        "if ($t) { ([datetime]$t.Triggers[0].StartBoundary).ToString('HH:mm') }"
+        "if (-not $t) { '{}' } else { @{ "
+        "at = ([datetime]$t.Triggers[0].StartBoundary).ToString('HH:mm'); "
+        "enabled = [bool]$t.Settings.Enabled; "
+        f"mine = ([string]$t.Actions[0].Arguments).Replace('\\', '/').ToLower()"
+        f".Contains('{mine}') "
+        "} | ConvertTo-Json -Compress }"
     )
-    return done.stdout.strip()
+    try:
+        task = json.loads(done.stdout)
+    except ValueError:
+        raise RuntimeError(f"問不到工作排程器：{done.stderr.strip() or '沒有回應'}")
+    enabled = bool(task.get("enabled"))
+    return {
+        "supported": True,
+        "on": enabled and bool(task.get("mine")),
+        "at": task.get("at", ""),
+        "other": enabled and not task.get("mine"),
+    }
+
+
+def switch(home: Path, on: bool, port: int = DEFAULT_PORT) -> dict:
+    """Turn the balloon on or off for this shelf, and say how it ended up.
+
+    On always registers again instead of re-enabling: that covers a task that
+    was never there, one left by another shelf, and a notifier written by an
+    older version, without telling them apart. The hour and the port already
+    chosen are kept.
+    """
+    before = state(home)
+    if not before["supported"]:
+        raise RuntimeError("桌面提醒目前只做了 Windows（工作排程器＋工作列氣泡）。")
+    if on:
+        try:
+            script = (home / NOTIFIER).read_text(encoding="utf-8-sig")
+        except OSError:
+            script = ""
+        chosen = re.search(r"^\$port = (\d+)", script, re.M)
+        install(home, before["at"] or DEFAULT_AT, int(chosen.group(1)) if chosen else port)
+    elif before["on"]:
+        done = _powershell(
+            f"Disable-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction Stop | Out-Null"
+        )
+        if done.returncode:
+            raise RuntimeError(f"工作排程器沒有接受：{done.stderr.strip()}")
+    after = state(home)
+    if after["on"] != on:
+        raise RuntimeError("工作排程器沒有照做，通知的狀態沒有變。")
+    return after
+
+
+def state_line(s: dict) -> str:
+    if not s["supported"]:
+        return "桌面提醒目前只做了 Windows。"
+    if s["on"]:
+        return f"通知開著：每天 {s['at']} 檢查，有到期的卡才跳。"
+    if s["other"]:
+        return f"這個書房的通知關著；每天 {s['at']} 的通知是另一個書房的。"
+    return "通知關著。"
 
 
 # ---- the phone: a calendar file --------------------------------------------
@@ -305,8 +380,10 @@ def write_calendar(home: Path, at: str, url: str = "") -> Path:
 USAGE = """用法：
   python remind.py --due [--json] [書房資料夾]       今天到期多少，不必開 server
   python remind.py --install [--at 09:00] [書房資料夾] 每天這個時間檢查，有到期才跳氣泡
-  python remind.py --uninstall                        拿掉排程
-  python remind.py --status                           排程在不在、幾點
+  python remind.py --on [書房資料夾]                  打開通知，沿用上次的時間
+  python remind.py --off [書房資料夾]                 關掉通知，時間留著
+  python remind.py --status [書房資料夾]              通知開著還是關著、幾點
+  python remind.py --uninstall                        連排程一起拿掉
   python remind.py --ics [--at 09:00] [--url https://…] [書房資料夾]
                                                       給手機行事曆的每日提醒"""
 
@@ -322,8 +399,8 @@ def _registry(args) -> Path:
 def main(argv) -> int:
     cli.bootstrap()
     args = cli.positionals(argv, value_flags={"--at", "--url", "--port"})
-    at = cli.flag(argv, "at", "09:00") or "09:00"
-    port = int(cli.flag(argv, "port", "8975"))
+    at = cli.flag(argv, "at", DEFAULT_AT) or DEFAULT_AT
+    port = int(cli.flag(argv, "port", str(DEFAULT_PORT)))
 
     if "--due" in argv:
         s = summary(_registry(args))
@@ -339,14 +416,18 @@ def main(argv) -> int:
         print(f"提醒         每天 {at}，有到期的卡才會跳工作列氣泡；點它開書房")
         print(f"             {script}")
         print(f"             電腦在 {at} 沒開機的話，開機登入後補跑一次")
-        print("             要拿掉：python remind.py --uninstall")
+        print("             要關掉：書房頁「工具 → 複習通知」，或 python remind.py --off")
+        return 0
+    if "--on" in argv or "--off" in argv or "--status" in argv:
+        home = _registry(args).parent
+        try:
+            now = state(home) if "--status" in argv else switch(home, "--on" in argv, port)
+        except RuntimeError as why:
+            raise SystemExit(str(why))
+        print(state_line(now))
         return 0
     if "--uninstall" in argv:
         print("已拿掉排程。" if uninstall() else "本來就沒有排程。")
-        return 0
-    if "--status" in argv:
-        when = installed()
-        print(f"排程在，每天 {when}。" if when else "沒有排程。")
         return 0
     if "--ics" in argv:
         registry = _registry(args)

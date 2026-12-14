@@ -149,11 +149,67 @@
     if(document.getElementById('pa-trset'))
       html+='<button class="patool ptr" data-tr="1">譯文設定'+
             '<span class="phint">翻譯進度、術語表、語言偏好</span></button>';
+    // Not an action either: it has a state, so it shows which one it is in.
+    if(!onPaper)
+      html+='<button class="patool psw" id="paremind" role="switch" aria-checked="false">'+
+            '<span class="pswrow">複習通知<span class="pswval"></span></span>'+
+            '<span class="phint"></span></button>';
     if(intro) html+='<button class="patool pdoc" data-doc="1">這一頁怎麼用</button>';
     menu.innerHTML=html;
     paint();
   }
   build();
+
+  // ---- 複習通知: the daily balloon on the computer ------------------------
+  // The switch shows what the server read from the Task Scheduler, never what
+  // was clicked: it moves only after the scheduler has answered.
+  var remind=null, remindBusy='', remindWhy='';
+  function paintRemind(){
+    var b=document.getElementById('paremind');
+    if(!b) return;
+    var val=b.querySelector('.pswval'), hint=b.querySelector('.phint');
+    var on=!!(remind&&remind.on);
+    b.setAttribute('aria-checked',on?'true':'false');
+    b.disabled=!token||!!remindBusy||!remind||!remind.supported;
+    val.textContent=remindBusy?'…':(remind?(on?'開':'關'):'—');
+    hint.classList.toggle('pabad',!!remindWhy&&!remindBusy);
+    if(!token) hint.textContent='要開 server 才看得到、改得了';
+    else if(remindBusy) hint.textContent=remindBusy;
+    else if(remindWhy) hint.textContent=remindWhy;
+    else if(!remind) hint.textContent='';
+    else if(!remind.supported) hint.textContent='桌面通知目前只做了 Windows';
+    else if(on) hint.textContent='每天 '+remind.at+' 檢查，有到期的卡才在電腦上跳';
+    else if(remind.other) hint.textContent='現在跳的是另一個書房的通知；打開會換成這一個';
+    else hint.textContent='不會跳。要複習時自己開書房看，按一下可以打開';
+  }
+  function askRemind(opts,saying){
+    remindBusy=saying; remindWhy=''; paintRemind();
+    return fetch('/_pa/remind',opts).then(function(r){
+      return r.json().then(function(d){
+        if(!r.ok) throw new Error((d&&d.error)||('HTTP '+r.status));
+        return d;
+      },function(){
+        throw new Error(r.status===404?'這個 server 是舊版，關掉重開書房就有':('HTTP '+r.status));
+      });
+    }).then(function(d){ remind=d; remindBusy=''; paintRemind(); return true; })
+      .catch(function(why){
+        remindBusy=''; remindWhy=String((why&&why.message)||why||'連不上 server');
+        paintRemind(); return false;
+      });
+  }
+  function flipRemind(){
+    var on=!remind.on;
+    askRemind({
+      method:'POST',
+      headers:{'Content-Type':'application/json','X-PA-Token':token},
+      body:JSON.stringify({on:on})
+    },on?'正在打開…':'正在關掉…').then(function(ok){
+      var b=document.getElementById('paremind');
+      if(!ok||!b) return;
+      b.classList.remove('pflash'); void b.offsetWidth; b.classList.add('pflash');
+    });
+  }
+  paintRemind();
 
   function menuOpen(on){
     menu.hidden=!on;
@@ -172,6 +228,8 @@
     if(b.dataset.doc){ introShow(); menuOpen(false); return; }
     if(b.dataset.tr){ menuOpen(false); if(window.paTrSettings) window.paTrSettings.open(); return; }
     if(b.disabled) return;
+    // The menu stays open: the answer appears on the switch itself.
+    if(b.id==='paremind'){ flipRemind(); return; }
     menuOpen(false);
     var a=byName[b.dataset.id];
     if(a&&a.stdin) askPaste(a); else start(a.name,'');
@@ -343,6 +401,7 @@
       if(!d||!d.token) return;
       token=d.token; homeServed=!!d.shelf;
       paint(); paintHome();
+      if(!onPaper) askRemind({headers:{'Accept':'application/json'}},'正在看目前的狀態…');
     })
     .catch(function(){});
 })();

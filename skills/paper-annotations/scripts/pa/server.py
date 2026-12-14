@@ -60,8 +60,8 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse, urlsplit
 from datetime import date
 
 from . import (
-    actions, annotate, checks, cli, icon, library, marks as marklib, notes, srs,
-    translation, workspace,
+    actions, annotate, checks, cli, icon, library, marks as marklib, notes, remind,
+    srs, translation, workspace,
 )
 
 cli.bootstrap()
@@ -412,6 +412,20 @@ class Handler(SimpleHTTPRequestHandler):
                     )
             self._json(200, state)
             return
+        if path == "/_pa/remind":
+            # Asked for separately from hello: it starts a PowerShell, and the
+            # rest of the page should not wait a second for that.
+            if not self._same_origin():
+                self._json(403, {"error": "cross-origin"})
+                return
+            if self.registry is None:
+                self._json(404, {"error": "單篇模式沒有書房，通知是書房的"})
+                return
+            try:
+                self._json(200, remind.state(self.registry.parent))
+            except RuntimeError as why:
+                self._json(500, {"error": str(why)})
+            return
         if path == "/_pa/card":
             # The body of one card, rendered here because the shelf has no
             # copy of it: cards are HTML only inside their own paper's build.
@@ -545,7 +559,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?")[0]
         if path not in ("/_pa/marks", "/_pa/mark", "/_pa/review", "/_pa/card",
-                        "/_pa/topic", "/_pa/run", "/_pa/check", "/_pa/translation"):
+                        "/_pa/topic", "/_pa/run", "/_pa/check", "/_pa/translation",
+                        "/_pa/remind"):
             self._json(404, {"error": "unknown endpoint"})
             return
         # No redirect dance here: a POST only ever comes from a page that was
@@ -561,6 +576,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/_pa/translation":
             self._translation()
+            return
+        if path == "/_pa/remind":
+            self._remind()
             return
         if path == "/_pa/mark":
             self._one_mark()
@@ -645,6 +663,26 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
             return
         self._json(200, result)
+
+    def _remind(self):
+        """The 複習通知 switch. The request carries on or off and nothing else;
+        which shelf, which hour and which script are all decided here."""
+        if self.registry is None:
+            self._json(400, {"error": "單篇模式沒有書房，通知是書房的"})
+            return
+        payload = self._body()
+        if not isinstance(payload, dict) or not isinstance(payload.get("on"), bool):
+            self._json(400, {"error": "bad payload"})
+            return
+        try:
+            with self.lock:
+                now = remind.switch(
+                    self.registry.parent, payload["on"], self.server.server_address[1]
+                )
+        except (RuntimeError, SystemExit, OSError) as why:
+            self._json(500, {"error": str(why)})
+            return
+        self._json(200, now)
 
     def _body(self):
         try:

@@ -36,6 +36,17 @@ border:1px solid transparent;background:transparent;color:var(--fg);cursor:point
 .patool.pdoc{border-top:1px solid var(--line);border-radius:0 0 7px 7px;margin-top:4px}
 .patool.ptr{border-top:1px solid var(--line);border-radius:0;margin-top:4px}
 .patool.ptr+.pdoc{border-top:0;margin-top:0}
+/* 複習通知 is a switch, so its state has to be readable without pressing it. */
+.patool.psw{border-top:1px solid var(--line);border-radius:0;margin-top:4px}
+.patool.psw+.pdoc{border-top:0;margin-top:0}
+.patool .pswrow{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.patool .pswval{font-size:12px;line-height:1;padding:4px 9px;border-radius:999px;
+border:1px solid var(--line);color:var(--muted)}
+.patool[aria-checked="true"] .pswval{background:var(--accent);border-color:var(--accent);
+color:var(--card)}
+.patool .phint.pabad{color:var(--open)}
+.patool.pflash{animation:pflash 1.2s ease-out}
+@keyframes pflash{from{background:var(--line)}to{background:transparent}}
 
 /* The output floats out of the same corner rather than living in the sidebar:
    at 296px a build log wraps into noise, and pushing the text sideways while
